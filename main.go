@@ -23,6 +23,62 @@ type Data struct {
 	} `json:"results"`
 }
 
+// Structs for Explore command
+type EncounterMethod struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type Version struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type VersionDetail struct {
+	Rate            int             `json:"rate"`
+	Version         Version         `json:"version"`
+}
+
+type EncounterMethodRate struct {
+	EncounterMethod   EncounterMethod   `json:"encounter_method"`
+	VersionDetails    []VersionDetail   `json:"version_details"`
+}
+
+type LocationArea struct {
+	EncounterMethodRates []EncounterMethodRate `json:"encounter_method_rates"`
+	GameIndex            int                   `json:"game_index"`
+	ID                   int                   `json:"id"`
+	Location             struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	} `json:"location"`
+	Name              string              `json:"name"`
+	Names             []struct {
+		Language struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"language"`
+		Name string `json:"name"`
+	} `json:"names"`
+	PokemonEncounters []struct {
+		Pokemon struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"pokemon"`
+		VersionDetails []struct {
+			EncounterDetails []struct {
+				Chance          int           `json:"chance"`
+				ConditionValues []interface{} `json:"condition_values"`
+				MaxLevel        int           `json:"max_level"`
+				Method          EncounterMethod `json:"method"`
+				MinLevel        int           `json:"min_level"`
+			} `json:"encounter_details"`
+			MaxChance int     `json:"max_chance"`
+			Version   Version `json:"version"`
+		} `json:"version_details"`
+	} `json:"pokemon_encounters"`
+}
+
 func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	cache := pokecache.NewCache(time.Second * 6, nil)
@@ -39,7 +95,13 @@ func main() {
 			if !ok {
 				fmt.Println("Unknown command. Type 'help' for available commands.")
 			} else {
-				comm.command(cfg, cache)
+				// Split the input to get the command and any arguments
+				args := strings.Fields(text)
+				if len(args) > 1 {
+					comm.command(cfg, cache, args[1]) // Pass the argument to the command
+				} else {
+					comm.command(cfg, cache, "") // Pass an empty string if no argument is provided
+				}
 			}
 		}
 
@@ -57,24 +119,25 @@ type Config struct {
 }
 
 // Modify command functions to accept *Config
-func commandExit(cfg *Config, cache *pokecache.Cache) error {
+func commandExit(cfg *Config, cache *pokecache.Cache, arg string) error {
 	fmt.Println("Closing the Pokedex...Goodbye!")
 	os.Exit(0)
 	return nil
 }
 
-func commandHelp(cfg *Config, cache *pokecache.Cache) error {
+func commandHelp(cfg *Config, cache *pokecache.Cache, arg string) error {
 	fmt.Println(`Welcome to the Pokedex!
 Usage:
 
 help: Displays a help message
 exit: Exit the Pokedex
 map: Displays the next 20 locations
-mapb: Displays the previous 20 locations`)
+mapb: Displays the previous 20 locations
+explore [location_name]: Explore the pokemons in a specific location`)
 	return nil
 }
 
-func commandMap(cfg *Config, cache *pokecache.Cache) error {
+func commandMap(cfg *Config, cache *pokecache.Cache, arg string) error {
 	endpoint := "https://pokeapi.co/api/v2/location/"
 	if cfg.next != "" {
 		endpoint = cfg.next
@@ -128,7 +191,7 @@ func commandMap(cfg *Config, cache *pokecache.Cache) error {
 	return nil
 }
 
-func commandMapb(cfg *Config, cache *pokecache.Cache) error {
+func commandMapb(cfg *Config, cache *pokecache.Cache, arg string) error {
 	if cfg.previous == "" {
 		return fmt.Errorf("No previous locations to display")
 	}
@@ -162,7 +225,51 @@ func commandMapb(cfg *Config, cache *pokecache.Cache) error {
 }
 
 func commandExplore(cfg *Config, cache *pokecache.Cache, name string) error {
-	endpoint := fmt.Sprintf("https://pokeapi.co/api/v2/pokemon/?limit=20&name=%s", name)
+	if name == "" {
+		return fmt.Errorf("Please provide a location name")
+	}
+	endpoint := fmt.Sprintf("https://pokeapi.co/api/v2/location-area/%s", name)
+
+	// Check if the endpoint is in the cache
+	body, ok := cache.Get(endpoint)
+	if ok {
+		var locationArea LocationArea
+		if err := json.Unmarshal(body, &locationArea); err != nil {
+			return fmt.Errorf("Error unmarshaling JSON: %v", err)
+		}
+
+		fmt.Printf("Pokemon encounters in %s:\n", locationArea.Name)
+		for _, encounter := range locationArea.PokemonEncounters {
+			fmt.Printf("  - %s\n", encounter.Pokemon.Name)
+		}
+		return nil
+	}
+
+	res, err := http.Get(endpoint)
+	if err != nil {
+		return fmt.Errorf("Network error: %v", err)
+	}
+	defer res.Body.Close()
+
+	bytes, err := io.ReadAll(res.Body)
+	if err != nil {
+		return fmt.Errorf("Error reading response body: %v", err)
+	}
+
+	// Add to cache
+	cache.Add(endpoint, bytes)
+
+	var locationArea LocationArea
+	if err := json.Unmarshal(bytes, &locationArea); err != nil {
+		return fmt.Errorf("Error unmarshaling JSON: %v", err)
+	}
+
+	fmt.Printf("Pokemon encounters in %s:\n", locationArea.Name)
+	for _, encounter := range locationArea.PokemonEncounters {
+		fmt.Printf("  - %s\n", encounter.Pokemon.Name)
+	}
+
+	return nil
 }
 
 type cliCommand struct {
@@ -196,5 +303,5 @@ var commands = map[string]cliCommand{
 		name: "explore",
 		description: "Explore the Pokemons listed in a specific location",
 		command: commandExplore,
-	}
+	},
 }
